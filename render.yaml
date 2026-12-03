@@ -13,3 +13,20 @@ services:
         value: /tmp/f1-replay-cache
       - key: FRONTEND_ORIGINS
         value: http://localhost:5173
+  - type: web
+    name: f1-replay-studio-web
+    runtime: static
+    plan: free
+    rootDir: web
+    buildCommand: npm ci && npm run build
+    staticPublishPath: dist
+    envVars:
+      - key: VITE_API_URL
+        fromService:
+          type: web
+          name: f1-replay-studio-api
+          envVarKey: RENDER_EXTERNAL_URL
+    routes:
+      - type: rewrite
+        source: /*
+        destination: /index.html

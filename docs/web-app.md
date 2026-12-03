@@ -28,17 +28,16 @@ and may take a while on the first request.
 
 ## Deploy
 
-The frontend is a static Vite build for Vercel; the FastF1 API runs as a Python web service
-on Render. The repository includes `web/vercel.json` and `render.yaml`.
+Render hosts both the static Vite frontend and the FastF1 Python API. The repository's
+`render.yaml` Blueprint defines both services.
 
-1. Create a Render web service from this repository using the included Blueprint. Its
+1. Create a Render Blueprint instance from this repository and select the `render.yaml`
+   file. It creates the API web service and static website together.
+2. The static site's `VITE_API_URL` is wired to the API service's public URL. The API
    health check is `/api/health`.
-2. Create a Vercel project from this repository and set its **Root Directory** to `web`.
-   Set `VITE_API_URL` to the public Render service URL (for example,
-   `https://f1-replay-studio-api.onrender.com`) before deploying.
-3. Keep the Render `FRONTEND_ORIGINS` value set to the Vercel site origin if using a
-   custom domain. Standard `*.vercel.app` origins and the local Vite origin are already
-   allowed by the API.
+3. If you add a custom domain to the static site, set the API's `FRONTEND_ORIGINS`
+   environment variable to that exact origin. The local Vite origin and standard
+   `*.onrender.com` origins are already allowed by the API.
 
 Render's free service may sleep when idle, so the first API call after inactivity can be
 slow. Its default `/tmp` FastF1 cache is ephemeral; repeated sessions may need to download

@@ -33,7 +33,7 @@ app.add_middleware(
         ).split(",")
         if origin.strip()
     ],
-    allow_origin_regex=r"https://[a-zA-Z0-9-]+\.vercel\.app",
+    allow_origin_regex=r"https://[a-zA-Z0-9-]+\.onrender\.com",
     allow_methods=["GET"],
     allow_headers=["*"],
 )

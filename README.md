@@ -7,7 +7,7 @@ A desktop pit-wall workspace for replaying and analysing Formula 1 sessions usin
 A browser-based replay MVP is included alongside the desktop app. It includes historical
 session selection, an animated track replay, playback controls and driver position data.
 See the [web app setup and deployment guide](docs/web-app.md) for local development and
-the Vercel/Render deployment configuration. Live timing and the desktop analysis panels
+the Render deployment configuration. Live timing and the desktop analysis panels
 are not part of the current web MVP.
 
 ## Run
