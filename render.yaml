@@ -16,7 +16,6 @@ services:
   - type: web
     name: f1-replay-studio-web
     runtime: static
-    plan: free
     rootDir: web
     buildCommand: npm ci && npm run build
     staticPublishPath: dist
