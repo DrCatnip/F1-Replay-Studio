@@ -27,3 +27,7 @@ Thumbs.db
 
 # macOS
 .DS_Store
+exports/
+build/
+dist/
+*.egg-info/
