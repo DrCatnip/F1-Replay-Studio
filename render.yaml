@@ -1,0 +1,15 @@
+services:
+  - type: web
+    name: f1-replay-studio-api
+    runtime: python
+    plan: free
+    buildCommand: pip install -r web_api/requirements.txt
+    startCommand: uvicorn web_api.main:app --host 0.0.0.0 --port $PORT
+    healthCheckPath: /api/health
+    envVars:
+      - key: PYTHON_VERSION
+        value: "3.12.8"
+      - key: F1_REPLAY_CACHE
+        value: /tmp/f1-replay-cache
+      - key: FRONTEND_ORIGINS
+        value: http://localhost:5173

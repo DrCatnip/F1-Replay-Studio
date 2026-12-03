@@ -2,10 +2,12 @@
 __pycache__/
 *.py[cod]
 *.pyo
+*.tsbuildinfo
 
 # Virtual Environment
 .venv/
 venv/
+node_modules/
 
 # FastF1 Cache
 cache/
