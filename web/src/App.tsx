@@ -42,7 +42,11 @@ type Replay = {
 };
 
 const API_URL = (import.meta.env.VITE_API_URL ?? "").replace(/\/$/, "");
-const YEARS = Array.from({ length: 9 }, (_, index) => 2026 - index);
+const CURRENT_YEAR = new Date().getFullYear();
+const YEARS = Array.from(
+  { length: Math.max(1, CURRENT_YEAR - 2023 + 1) },
+  (_, index) => CURRENT_YEAR - index,
+);
 const SESSION_LABELS: Record<string, string> = {
   FP1: "Practice 1",
   FP2: "Practice 2",
@@ -392,7 +396,7 @@ export default function App() {
         <div className="metric-card">
           <span className="metric-icon"><Flag size={15} /></span>
           <div><span className="metric-label">SESSION</span><strong className="session-value">{replay ? replay.session_name : selectedSession?.name ?? "—"}</strong></div>
-          <span className="metric-unit">FASTF1 ARCHIVE</span>
+          <span className="metric-unit">OPENF1 ARCHIVE</span>
         </div>
       </section>
 
@@ -423,7 +427,7 @@ export default function App() {
 
       <footer className="footer">
         <span>F1 REPLAY STUDIO <span className="footer-muted">· AN UNOFFICIAL DATA VISUALIZATION</span></span>
-        <span>POSITION DATA VIA FASTF1 · HISTORICAL SESSIONS</span>
+        <span>POSITION DATA VIA OPENF1 · HISTORICAL SESSIONS</span>
       </footer>
     </main>
   );

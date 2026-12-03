@@ -5,9 +5,13 @@ from unittest.mock import patch
 
 import pandas as pd
 from fastapi import HTTPException
-from fastf1.exceptions import DataNotLoadedError
 
-from web_api.main import _sample_position_data, _schedule_events, replay
+from web_api.main import (
+    _load_openf1_replay,
+    _sample_openf1_position_data,
+    _schedule_events,
+    replay,
+)
 
 
 class ScheduleTests(unittest.TestCase):
@@ -50,40 +54,105 @@ class ScheduleTests(unittest.TestCase):
 
 class PositionDataTests(unittest.TestCase):
     def test_sampling_sorts_deduplicates_and_keeps_final_position(self) -> None:
-        positions = pd.DataFrame(
-            {
-                "SessionTime": pd.to_timedelta(["00:00:02", "00:00:01", "00:00:02"]),
-                "X": [20, 10, 21],
-                "Y": [2, 1, 3],
-            }
-        )
+        positions = [
+            {"date": "2024-05-26T13:00:02+00:00", "x": 20, "y": 2},
+            {"date": "2024-05-26T13:00:01+00:00", "x": 10, "y": 1},
+            {"date": "2024-05-26T13:00:02+00:00", "x": 21, "y": 3},
+        ]
 
         self.assertEqual(
-            _sample_position_data(positions, max_points=2),
-            [[1.0, 10.0, 1.0], [2.0, 21.0, 3.0]],
+            _sample_openf1_position_data(positions, max_points=2),
+            [
+                (1716728401.0, 10.0, 1.0),
+                (1716728402.0, 21.0, 3.0),
+            ],
         )
 
-    def test_sampling_empty_or_incomplete_data_returns_no_points(self) -> None:
-        self.assertEqual(_sample_position_data(None), [])
-        self.assertEqual(_sample_position_data(pd.DataFrame({"X": [1], "Y": [2]})), [])
+    def test_sampling_skips_invalid_records_and_handles_empty_data(self) -> None:
+        self.assertEqual(_sample_openf1_position_data([]), [])
+        self.assertEqual(
+            _sample_openf1_position_data(
+                [{"date": "not-a-date", "x": 1, "y": 2}, {"date": "2024-05-26T13:00:00Z", "x": None, "y": 2}]
+            ),
+            [],
+        )
 
 
 class ReplayEndpointTests(unittest.TestCase):
-    def test_unavailable_session_data_returns_service_unavailable(self) -> None:
-        class Session:
-            def load(self, **kwargs: object) -> None:
-                pass
+    def setUp(self) -> None:
+        _load_openf1_replay.cache_clear()
 
-            @property
-            def laps(self) -> pd.DataFrame:
-                raise DataNotLoadedError("provider data unavailable")
+    def tearDown(self) -> None:
+        _load_openf1_replay.cache_clear()
 
-        with patch("web_api.main.fastf1.get_session", return_value=Session()):
-            with self.assertRaises(HTTPException) as raised:
-                replay(2024, 8, "R")
+    def test_replay_maps_openf1_positions_into_existing_response_shape(self) -> None:
+        schedule = pd.DataFrame(
+            [{"RoundNumber": 8, "EventName": "Monaco Grand Prix"}]
+        )
+        responses = {
+            "meetings": [
+                {"meeting_key": 1236, "meeting_name": "Monaco Grand Prix"}
+            ],
+            "sessions": [{"session_key": 9523, "session_name": "Race"}],
+            "drivers": [
+                {
+                    "driver_number": 16,
+                    "name_acronym": "LEC",
+                    "team_name": "Ferrari",
+                    "team_colour": "E80020",
+                }
+            ],
+            "location": [
+                {"date": "2024-05-26T13:00:00+00:00", "x": 10, "y": 20},
+                {"date": "2024-05-26T13:00:01+00:00", "x": 11, "y": 21},
+            ],
+        }
 
-        self.assertEqual(raised.exception.status_code, 503)
-        self.assertIn("Try again later", raised.exception.detail)
+        def fake_openf1_get(
+            endpoint: str, params: dict[str, object]
+        ) -> list[dict[str, object]]:
+            if endpoint == "meetings":
+                self.assertEqual(params, {"year": 2024})
+            elif endpoint == "sessions":
+                self.assertEqual(
+                    params, {"meeting_key": 1236, "session_name": "Race"}
+                )
+            elif endpoint == "drivers":
+                self.assertEqual(params, {"session_key": 9523})
+            else:
+                self.assertEqual(
+                    params, {"session_key": 9523, "driver_number": "16"}
+                )
+            return responses[endpoint]
+
+        with (
+            patch("web_api.main.fastf1.get_event_schedule", return_value=schedule),
+            patch("web_api.main._openf1_get", side_effect=fake_openf1_get),
+        ):
+            result = replay(2024, 8, "r")
+
+        self.assertEqual(result["event"], "Monaco Grand Prix")
+        self.assertEqual(result["session_name"], "Race")
+        self.assertEqual(result["start_time_s"], 0.0)
+        self.assertEqual(result["end_time_s"], 1.0)
+        self.assertEqual(result["track"], [[10.0, 20.0], [11.0, 21.0]])
+        self.assertEqual(result["drivers"][0]["abbreviation"], "LEC")
+        self.assertEqual(result["drivers"][0]["color"], "#E80020")
+        self.assertEqual(result["drivers"][0]["positions"], [[0.0, 10.0, 20.0], [1.0, 11.0, 21.0]])
+
+    def test_replay_returns_not_found_when_openf1_has_no_matching_meeting(self) -> None:
+        schedule = pd.DataFrame(
+            [{"RoundNumber": 8, "EventName": "Monaco Grand Prix"}]
+        )
+        with (
+            patch("web_api.main.fastf1.get_event_schedule", return_value=schedule),
+            patch("web_api.main._openf1_get", return_value=[]),
+            self.assertRaises(HTTPException) as raised,
+        ):
+            replay(2024, 8, "R")
+
+        self.assertEqual(raised.exception.status_code, 404)
+        self.assertIn("OpenF1 historical archive", raised.exception.detail)
 
 
 if __name__ == "__main__":

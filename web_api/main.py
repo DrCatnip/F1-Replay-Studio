@@ -1,23 +1,38 @@
 from __future__ import annotations
 
+import logging
 import math
 import os
+from concurrent.futures import ThreadPoolExecutor
+from datetime import datetime, timezone
+from functools import lru_cache
 from pathlib import Path
 from typing import Any
 
 import fastf1
-import numpy as np
 import pandas as pd
+import requests
 from fastapi import FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.middleware.gzip import GZipMiddleware
-from fastf1.exceptions import DataNotLoadedError
 
 
-MIN_YEAR = 2018
+MIN_YEAR = 2023
 SESSION_CODES = {"FP1", "FP2", "FP3", "Q", "R", "S", "SQ", "SS"}
+OPENF1_SESSION_NAMES = {
+    "FP1": "Practice 1",
+    "FP2": "Practice 2",
+    "FP3": "Practice 3",
+    "Q": "Qualifying",
+    "R": "Race",
+    "S": "Sprint",
+    "SQ": "Sprint Qualifying",
+    "SS": "Sprint Shootout",
+}
+OPENF1_BASE_URL = "https://api.openf1.org/v1"
 DRIVER_COLORS = ("#f7768e", "#7aa2f7", "#9ece6a", "#e0af68", "#bb9af7", "#2ac3de")
 
+logger = logging.getLogger(__name__)
 cache_dir = Path(os.environ.get("F1_REPLAY_CACHE", "/tmp/f1-replay-cache"))
 cache_dir.mkdir(parents=True, exist_ok=True)
 fastf1.Cache.enable_cache(str(cache_dir))
@@ -91,36 +106,235 @@ def _schedule_events(schedule: pd.DataFrame) -> list[dict[str, Any]]:
     return events
 
 
-def _sample_position_data(data: Any, max_points: int = 1800) -> list[list[float]]:
-    if data is None or data.empty or not {"SessionTime", "X", "Y"}.issubset(data.columns):
+def _openf1_get(endpoint: str, params: dict[str, Any]) -> list[dict[str, Any]]:
+    try:
+        response = requests.get(
+            f"{OPENF1_BASE_URL}/{endpoint}",
+            params=params,
+            timeout=(5, 45),
+        )
+    except requests.RequestException as error:
+        logger.exception("OpenF1 request failed for %s", endpoint)
+        raise HTTPException(
+            status_code=503,
+            detail="OpenF1 historical data is temporarily unavailable. Try again later.",
+        ) from error
+
+    if response.status_code == 404:
+        return []
+    if not response.ok:
+        logger.warning("OpenF1 %s returned HTTP %s", endpoint, response.status_code)
+        raise HTTPException(
+            status_code=503,
+            detail="OpenF1 historical data is temporarily unavailable. Try again later.",
+        )
+
+    try:
+        data = response.json()
+    except ValueError as error:
+        logger.exception("OpenF1 returned invalid JSON for %s", endpoint)
+        raise HTTPException(
+            status_code=502,
+            detail="OpenF1 returned an invalid historical-data response.",
+        ) from error
+    if not isinstance(data, list):
+        logger.warning("OpenF1 %s returned an unexpected response shape", endpoint)
+        raise HTTPException(
+            status_code=502,
+            detail="OpenF1 returned an invalid historical-data response.",
+        )
+    return data
+
+
+def _sample_openf1_position_data(
+    records: list[dict[str, Any]], max_points: int = 1800
+) -> list[tuple[float, float, float]]:
+    points: list[tuple[float, float, float]] = []
+    for record in records:
+        try:
+            timestamp = datetime.fromisoformat(
+                str(record["date"]).replace("Z", "+00:00")
+            )
+            if timestamp.tzinfo is None:
+                timestamp = timestamp.replace(tzinfo=timezone.utc)
+            point = (timestamp.timestamp(), float(record["x"]), float(record["y"]))
+        except (KeyError, TypeError, ValueError, OverflowError):
+            continue
+        if all(math.isfinite(value) for value in point):
+            points.append(point)
+
+    points.sort(key=lambda point: point[0])
+    deduplicated: list[tuple[float, float, float]] = []
+    for point in points:
+        if deduplicated and point[0] == deduplicated[-1][0]:
+            deduplicated[-1] = point
+        else:
+            deduplicated.append(point)
+    if not deduplicated:
         return []
 
-    frame = data[["SessionTime", "X", "Y"]].copy()
-    frame["time_s"] = pd.to_timedelta(frame["SessionTime"], errors="coerce").dt.total_seconds()
-    frame = frame.dropna(subset=["time_s", "X", "Y"])
-    frame = frame[
-        np.isfinite(frame["time_s"])
-        & np.isfinite(frame["X"])
-        & np.isfinite(frame["Y"])
-    ]
-    frame = frame.sort_values("time_s").drop_duplicates("time_s", keep="last")
-    if frame.empty:
-        return []
+    step = max(1, math.ceil(len(deduplicated) / max_points))
+    sampled = deduplicated[::step]
+    if sampled[-1] != deduplicated[-1]:
+        sampled.append(deduplicated[-1])
+    return sampled
 
-    step = max(1, math.ceil(len(frame) / max_points))
-    sampled = frame.iloc[::step]
-    if sampled.index[-1] != frame.index[-1]:
-        sampled = pd.concat([sampled, frame.iloc[[-1]]])
-    return [
-        [float(time_s), float(x), float(y)]
-        for time_s, x, y in sampled[["time_s", "X", "Y"]].itertuples(index=False, name=None)
-    ]
+
+def _fetch_driver_positions(
+    request: tuple[int, str],
+) -> list[tuple[float, float, float]]:
+    session_key, driver_number = request
+    records = _openf1_get(
+        "location",
+        {"session_key": session_key, "driver_number": driver_number},
+    )
+    return _sample_openf1_position_data(records)
+
+
+def _normalize_event_name(value: str) -> str:
+    return "".join(character for character in value.casefold() if character.isalnum())
 
 
 def _scalar(value: Any, fallback: str = "—") -> str:
     if value is None or pd.isna(value):
         return fallback
     return str(value)
+
+
+@lru_cache(maxsize=4)
+def _load_openf1_replay(
+    year: int, round_number: int, session_code: str
+) -> dict[str, Any]:
+    try:
+        schedule = fastf1.get_event_schedule(year, include_testing=False)
+    except (ValueError, KeyError) as error:
+        raise HTTPException(status_code=404, detail=f"Schedule unavailable: {error}") from error
+
+    event_rows = schedule[schedule["RoundNumber"] == round_number]
+    if event_rows.empty:
+        raise HTTPException(status_code=404, detail="Event not found in this season.")
+    event = event_rows.iloc[0]
+    event_name = event.get("EventName")
+    if not isinstance(event_name, str) or not event_name.strip():
+        raise HTTPException(status_code=404, detail="Event metadata is unavailable.")
+
+    meetings = _openf1_get("meetings", {"year": year})
+    normalized_event_name = _normalize_event_name(event_name)
+    meeting = next(
+        (
+            candidate
+            for candidate in meetings
+            if isinstance(candidate.get("meeting_name"), str)
+            and _normalize_event_name(candidate["meeting_name"]) == normalized_event_name
+        ),
+        None,
+    )
+    if meeting is None:
+        raise HTTPException(
+            status_code=404,
+            detail="This event is not available in the OpenF1 historical archive.",
+        )
+
+    meeting_key = meeting.get("meeting_key")
+    if meeting_key is None:
+        raise HTTPException(status_code=502, detail="OpenF1 returned invalid event metadata.")
+    session_name = OPENF1_SESSION_NAMES[session_code]
+    sessions = _openf1_get(
+        "sessions",
+        {"meeting_key": meeting_key, "session_name": session_name},
+    )
+    if not sessions:
+        raise HTTPException(
+            status_code=404,
+            detail="This session is not available in the OpenF1 historical archive.",
+        )
+
+    session_key = sessions[0].get("session_key")
+    if session_key is None:
+        raise HTTPException(status_code=502, detail="OpenF1 returned invalid session metadata.")
+    driver_records = _openf1_get("drivers", {"session_key": session_key})
+    valid_driver_records: list[dict[str, Any]] = []
+    for driver in driver_records:
+        try:
+            driver_number = int(driver["driver_number"])
+        except (KeyError, TypeError, ValueError):
+            logger.warning("OpenF1 returned driver metadata without a numeric driver number")
+            continue
+        valid_driver_records.append({**driver, "driver_number": driver_number})
+    driver_records = sorted(
+        valid_driver_records,
+        key=lambda driver: driver["driver_number"],
+    )
+    if not driver_records:
+        raise HTTPException(
+            status_code=503,
+            detail="OpenF1 did not provide driver data for this session.",
+        )
+
+    requests_to_fetch = [
+        (int(session_key), str(driver["driver_number"]))
+        for driver in driver_records
+    ]
+    with ThreadPoolExecutor(max_workers=3) as executor:
+        position_sets = list(executor.map(_fetch_driver_positions, requests_to_fetch))
+
+    valid_drivers = [
+        (driver, positions)
+        for driver, positions in zip(driver_records, position_sets)
+        if positions
+    ]
+    if not valid_drivers:
+        raise HTTPException(
+            status_code=503,
+            detail="OpenF1 did not provide position data for this session. Try another session.",
+        )
+
+    start_timestamp = min(
+        positions[0][0]
+        for _, positions in valid_drivers
+    )
+    drivers: list[dict[str, Any]] = []
+    all_times: list[float] = []
+    track: list[list[float]] = []
+    for metadata, positions in valid_drivers:
+        number = str(metadata["driver_number"])
+        abbreviation = metadata.get("name_acronym")
+        if not isinstance(abbreviation, str) or not abbreviation:
+            abbreviation = number
+        team_color = metadata.get("team_colour")
+        if isinstance(team_color, str) and len(team_color) == 6:
+            team_color = f"#{team_color}"
+        else:
+            team_color = DRIVER_COLORS[len(drivers) % len(DRIVER_COLORS)]
+
+        sampled_positions = [
+            [timestamp - start_timestamp, x, y]
+            for timestamp, x, y in positions
+        ]
+        if not track:
+            track = [[point[1], point[2]] for point in sampled_positions]
+        all_times.extend(point[0] for point in sampled_positions)
+        drivers.append(
+            {
+                "abbreviation": abbreviation,
+                "number": number,
+                "team": _scalar(metadata.get("team_name")),
+                "color": team_color,
+                "classification": "—",
+                "positions": sampled_positions,
+            }
+        )
+
+    return {
+        "year": year,
+        "event": event_name,
+        "session": session_code,
+        "session_name": session_name,
+        "start_time_s": min(all_times),
+        "end_time_s": max(all_times),
+        "track": track,
+        "drivers": drivers,
+    }
 
 
 @app.get("/api/health")
@@ -146,99 +360,12 @@ def schedule(year: int) -> dict[str, Any]:
 def replay(year: int, round_number: int, session_code: str) -> dict[str, Any]:
     session_code = session_code.upper()
     if year < MIN_YEAR or year > pd.Timestamp.now().year:
-        raise HTTPException(status_code=400, detail="Season is outside the supported range.")
+        raise HTTPException(
+            status_code=400,
+            detail=f"Choose a season between {MIN_YEAR} and {pd.Timestamp.now().year}.",
+        )
     if not 1 <= round_number <= 30:
         raise HTTPException(status_code=400, detail="Invalid event round.")
     if session_code not in SESSION_CODES:
         raise HTTPException(status_code=400, detail="Unsupported session type.")
-
-    try:
-        session = fastf1.get_session(year, round_number, session_code)
-        session.load(telemetry=True, weather=False, messages=False)
-    except (ValueError, KeyError) as error:
-        raise HTTPException(status_code=404, detail=f"Session unavailable: {error}") from error
-
-    try:
-        laps = session.laps
-    except DataNotLoadedError as error:
-        raise HTTPException(
-            status_code=503,
-            detail="FastF1 could not load this session's timing data. Try again later.",
-        ) from error
-    if laps is None or laps.empty or not {"Driver", "DriverNumber"}.issubset(laps.columns):
-        raise HTTPException(status_code=404, detail="This session has no replayable driver data.")
-
-    try:
-        results = session.results
-    except DataNotLoadedError:
-        results = pd.DataFrame()
-    if results is None:
-        results = pd.DataFrame()
-    result_by_driver: dict[str, Any] = {}
-    if isinstance(results, pd.DataFrame) and "Abbreviation" in results:
-        result_by_driver = {
-            str(row["Abbreviation"]): row
-            for _, row in results.iterrows()
-            if isinstance(row.get("Abbreviation"), str)
-        }
-
-    drivers: list[dict[str, Any]] = []
-    all_times: list[float] = []
-    for abbreviation in laps["Driver"].dropna().unique():
-        driver_laps = laps[laps["Driver"] == abbreviation]
-        if driver_laps.empty:
-            continue
-        car_number = str(driver_laps.iloc[0]["DriverNumber"])
-        try:
-            position_data = session.pos_data.get(car_number)
-        except (AttributeError, DataNotLoadedError, KeyError):
-            position_data = None
-        points = _sample_position_data(position_data)
-        if not points:
-            continue
-
-        metadata = result_by_driver.get(str(abbreviation))
-        team_color = _scalar(metadata.get("TeamColor")) if metadata is not None else "—"
-        if team_color != "—" and not team_color.startswith("#"):
-            team_color = f"#{team_color}"
-        if team_color == "—":
-            team_color = DRIVER_COLORS[len(drivers) % len(DRIVER_COLORS)]
-
-        drivers.append(
-            {
-                "abbreviation": str(abbreviation),
-                "number": car_number,
-                "team": _scalar(metadata.get("TeamName")) if metadata is not None else "—",
-                "color": team_color,
-                "classification": _scalar(metadata.get("Position")) if metadata is not None else "—",
-                "positions": points,
-            }
-        )
-        all_times.extend(point[0] for point in points)
-
-    if not drivers or not all_times:
-        raise HTTPException(
-            status_code=503,
-            detail="FastF1 did not provide position data for this session. Try another session.",
-        )
-
-    track: list[list[float]] = []
-    try:
-        fastest_lap = laps.pick_fastest()
-        if fastest_lap is not None:
-            track = _sample_position_data(fastest_lap.get_pos_data(), max_points=5000)
-    except (AttributeError, KeyError, ValueError):
-        track = []
-    if not track:
-        track = drivers[0]["positions"]
-
-    return {
-        "year": year,
-        "event": str(getattr(session, "event", {}).get("EventName", round_number)),
-        "session": session_code,
-        "session_name": str(getattr(session, "name", session_code)),
-        "start_time_s": min(all_times),
-        "end_time_s": max(all_times),
-        "track": [[point[1], point[2]] for point in track],
-        "drivers": drivers,
-    }
+    return _load_openf1_replay(year, round_number, session_code)

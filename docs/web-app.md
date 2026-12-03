@@ -2,8 +2,9 @@
 
 The web MVP is a separate browser client and Python API. It currently supports season and
 event selection, historical position replays, playback controls and an on-track driver
-field. It does not yet include live timing, the desktop analysis panels, authentication or
-user accounts.
+field. Replays use OpenF1's public historical archive (2023 onward); the desktop app
+continues to use FastF1. It does not yet include live timing, the desktop analysis panels,
+authentication or user accounts.
 
 ## Run locally
 
@@ -23,12 +24,12 @@ npm run dev
 ```
 
 Open the Vite URL printed in the terminal. The development server proxies `/api` requests
-to `http://127.0.0.1:8000`. Session loading fetches public historical data through FastF1
-and may take a while on the first request.
+to `http://127.0.0.1:8000`. Session loading fetches public historical data from OpenF1 and
+may take a while on the first request while driver locations are downloaded.
 
 ## Deploy
 
-Render hosts both the static Vite frontend and the FastF1 Python API. The repository's
+Render hosts both the static Vite frontend and the Python API. The repository's
 `render.yaml` Blueprint defines both services.
 
 1. Create a Render Blueprint instance from this repository and select the `render.yaml`
@@ -40,6 +41,5 @@ Render hosts both the static Vite frontend and the FastF1 Python API. The reposi
    `*.onrender.com` origins are already allowed by the API.
 
 Render's free service may sleep when idle, so the first API call after inactivity can be
-slow. Its default `/tmp` FastF1 cache is ephemeral; repeated sessions may need to download
-data again. Configure a persistent Render disk and set `F1_REPLAY_CACHE` to its mount path
-if persistent caching is needed.
+slow. The API caches recently loaded replays in memory; the default `/tmp` FastF1 cache is
+ephemeral. OpenF1 historical data is available without authentication from 2023 onward.
