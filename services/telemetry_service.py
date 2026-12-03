@@ -16,3 +16,6 @@ class TelemetryService:
         return TelemetryData(
             lap
         )
+
+    def telemetry_for_stream(self, data: Any) -> TelemetryData:
+        return TelemetryData(data)

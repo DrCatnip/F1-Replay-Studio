@@ -5,6 +5,7 @@ from PyQt6.QtWidgets import QComboBox, QVBoxLayout, QWidget
 
 from ui.widgets.common.panel import Panel
 from ui.widgets.common.panel_header import PanelHeader
+from ui.widgets.common.secondary_button import SecondaryButton
 
 
 class DriverPanel(QWidget):
@@ -19,12 +20,15 @@ class DriverPanel(QWidget):
         root.setContentsMargins(0, 0, 0, 0)
 
         self.panel = Panel()
-        self.panel.addWidget(PanelHeader("Driver"))
+        self.panel.addWidget(PanelHeader("Driver focus"))
 
         self.driver_box = QComboBox()
         self.driver_box.currentTextChanged.connect(self._driver_changed)
 
         self.panel.addWidget(self.driver_box)
+        self.compare_button = SecondaryButton("Compare drivers")
+        self.compare_button.setEnabled(False)
+        self.panel.addWidget(self.compare_button)
         root.addWidget(self.panel)
 
     def set_drivers(
@@ -35,6 +39,7 @@ class DriverPanel(QWidget):
         self.driver_box.clear()
         self.driver_box.addItems(drivers)
         self.driver_box.blockSignals(False)
+        self.compare_button.setEnabled(bool(drivers))
 
         if drivers:
             self.driver_changed.emit(drivers[0])

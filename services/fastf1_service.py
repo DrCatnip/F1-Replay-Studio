@@ -4,6 +4,8 @@ from typing import Any
 from pathlib import Path
 
 import fastf1
+from fastf1.exceptions import DataNotLoadedError
+from core.timing import optional_frame
 
 from app.constants import CACHE_FOLDER
 
@@ -38,7 +40,7 @@ class FastF1Service:
         # Telemetry is requested because it is the core replay input. FastF1
         # still returns useful metadata/results when a particular session has
         # no telemetry available.
-        session.load(telemetry=True, weather=False, messages=True)
+        session.load(telemetry=True, weather=True, messages=True)
 
         return session
 
@@ -53,10 +55,12 @@ class FastF1Service:
 
         drivers: list[str] = []
 
-        if getattr(session, "laps", None) is None or "Driver" not in session.laps:
-            return drivers
+        laps = optional_frame(session, "laps")
+        if "Driver" not in laps:
+            results = optional_frame(session, "results")
+            return [driver for driver in results.get("Abbreviation", []) if isinstance(driver, str)]
 
-        for driver in session.laps["Driver"].dropna().unique():
+        for driver in laps["Driver"].dropna().unique():
             if isinstance(driver, str):
                 drivers.append(
                     driver
@@ -98,3 +102,22 @@ class FastF1Service:
                 "tyre": "—",
             })
         return rows
+
+    def driver_streams(self, session: Any, driver: str) -> tuple[Any, Any]:
+        """Full-session streams are indexed by car number, not abbreviation."""
+        all_laps = optional_frame(session, "laps")
+        if "Driver" not in all_laps:
+            return None, None
+        laps = all_laps[all_laps["Driver"] == driver]
+        if laps.empty:
+            return None, None
+        number = str(laps.iloc[0]["DriverNumber"])
+        try:
+            positions = session.pos_data.get(number)
+        except DataNotLoadedError:
+            positions = None
+        try:
+            cars = session.car_data.get(number)
+        except DataNotLoadedError:
+            cars = None
+        return positions, cars

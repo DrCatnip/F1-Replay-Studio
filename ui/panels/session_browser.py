@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from PyQt6.QtCore import pyqtSignal
-from PyQt6.QtWidgets import QComboBox, QVBoxLayout, QWidget
+from PyQt6.QtWidgets import QComboBox, QVBoxLayout, QHBoxLayout, QLabel, QWidget
 
 from app.constants import DEFAULT_YEAR
 from models.session_info import EventInfo, SessionInfo
@@ -24,7 +24,8 @@ class SessionBrowser(QWidget):
         root.setContentsMargins(0, 0, 0, 0)
 
         self.panel = Panel()
-        self.panel.addWidget(PanelHeader("Session Browser"))
+        self.panel.layout.setDirection(QHBoxLayout.Direction.LeftToRight)
+        self.panel.layout.setContentsMargins(16, 12, 16, 12)
 
         self.year_box = QComboBox()
         self.event_box = QComboBox()
@@ -37,10 +38,17 @@ class SessionBrowser(QWidget):
         self.session_box.addItem("Select an event")
         self.load_button.setEnabled(False)
 
-        self.panel.addWidget(self.year_box)
-        self.panel.addWidget(self.event_box)
-        self.panel.addWidget(self.session_box)
-        self.panel.addStretch()
+        for title, box in (("SEASON", self.year_box), ("GRAND PRIX", self.event_box), ("SESSION", self.session_box)):
+            field = QWidget()
+            field_layout = QVBoxLayout(field)
+            field_layout.setContentsMargins(0, 0, 0, 0)
+            field_layout.setSpacing(5)
+            label = QLabel(title)
+            label.setObjectName("Eyebrow")
+            field_layout.addWidget(label)
+            field_layout.addWidget(box)
+            self.panel.layout.addWidget(field, 3 if box is self.event_box else 1)
+        self.load_button.setMinimumWidth(150)
         self.panel.addWidget(self.load_button)
 
         root.addWidget(self.panel)
@@ -49,7 +57,7 @@ class SessionBrowser(QWidget):
         self.year_box.currentTextChanged.connect(self._year_changed)
         self.event_box.currentTextChanged.connect(self._event_changed)
 
-    def set_events(self, events: list[EventInfo]) -> None:
+    def set_events(self, events: list[EventInfo], selected_event: str = "") -> None:
         self.event_box.blockSignals(True)
         self.event_box.clear()
         for event in events:
@@ -57,6 +65,11 @@ class SessionBrowser(QWidget):
             self.event_box.addItem(f"{event.name}{suffix}", event.name)
         if not events:
             self.event_box.addItem("No events available")
+        if selected_event:
+            for index, event in enumerate(events):
+                if selected_event.lower() in event.name.lower():
+                    self.event_box.setCurrentIndex(index)
+                    break
         self.event_box.blockSignals(False)
         if events:
             self._event_changed(self.event_box.currentText())

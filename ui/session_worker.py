@@ -15,6 +15,7 @@ class SessionWorker(QObject):
     session_loaded = pyqtSignal(object)
     failed = pyqtSignal(str)
     finished = pyqtSignal()
+    progress = pyqtSignal(str)
 
     def __init__(self, cache_path: str = "cache") -> None:
         super().__init__()
@@ -22,6 +23,9 @@ class SessionWorker(QObject):
 
     def _session_service(self) -> SessionService:
         return SessionService(FastF1Service(self.cache_path))
+
+    def set_cache_path(self, path: str) -> None:
+        self.cache_path = path
 
     def discover_events(self, year: int) -> None:
         try:
@@ -43,7 +47,7 @@ class SessionWorker(QObject):
         try:
             self.session_loaded.emit(SessionLoader(
                 cache_path=self.cache_path, year=year, event=event, session_type=session_type
-            ).load())
+            ).load(progress=self.progress.emit))
         except Exception as error:
             self.failed.emit(_friendly_error(error))
         finally:

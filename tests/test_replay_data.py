@@ -17,8 +17,8 @@ class ReplayDataTests(unittest.TestCase):
             y=np.array([4.0, 5.0, 6.0]),
         )
 
-    def test_position_lookup_uses_previous_sample(self) -> None:
-        self.assertEqual(self.data.position_at(pd.Timedelta(milliseconds=150)), (2.0, 5.0))
+    def test_position_lookup_interpolates_between_samples(self) -> None:
+        self.assertEqual(self.data.position_at(pd.Timedelta(milliseconds=150)), (2.5, 5.5))
 
     def test_seek_and_speed_are_bounded(self) -> None:
         controller = ReplayController({"AAA": self.data}, pd.Timedelta(0), pd.Timedelta(milliseconds=200))

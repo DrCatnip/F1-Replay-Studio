@@ -1,12 +1,12 @@
 from __future__ import annotations
 
 from PyQt6.QtCore import Qt, pyqtSignal
-from PyQt6.QtWidgets import QHBoxLayout, QLabel, QSlider, QVBoxLayout, QWidget
+from PyQt6.QtWidgets import QHBoxLayout, QLabel, QSlider, QVBoxLayout, QFrame, QComboBox
 
 from ui.widgets.common.status_badge import StatusBadge
 
 
-class Timeline(QWidget):
+class Timeline(QFrame):
     """Replay timeline with scrubbing and compact playback metadata."""
 
     scrubbed = pyqtSignal(float)
@@ -29,6 +29,12 @@ class Timeline(QWidget):
         self.zoom_badge = StatusBadge("1.0x")
 
         header.addWidget(self.current_label)
+        self.events_box = QComboBox()
+        self.events_box.addItem("Jump to event")
+        self.events_box.setMaximumWidth(245)
+        self.events_box.setEnabled(False)
+        self.events_box.currentIndexChanged.connect(self._jump_event)
+        header.addWidget(self.events_box)
         header.addStretch()
         header.addWidget(QLabel("Zoom"))
         header.addWidget(self.zoom_badge)
@@ -41,18 +47,35 @@ class Timeline(QWidget):
         self.slider.setTracking(True)
         self.slider.valueChanged.connect(self._emit_scrubbed)
 
-        markers = QHBoxLayout()
-        markers.setContentsMargins(0, 0, 0, 0)
-        markers.setSpacing(6)
-
-        for label in ("Yellow", "SC", "VSC", "Pit", "Fastest", "Sectors"):
-            markers.addWidget(StatusBadge(label))
-
-        markers.addStretch()
-
         root.addLayout(header)
         root.addWidget(self.slider)
-        root.addLayout(markers)
+        hint = QLabel("Space play/pause · ← → 10s · R restart · Shift-click compare")
+        hint.setObjectName("Muted")
+        root.addWidget(hint)
+
+    def set_events(self, events, start, end):
+        self._event_start, self._event_end = start, end
+        self.events_box.blockSignals(True)
+        self.events_box.clear()
+        self.events_box.addItem("Jump to event")
+        seen = set()
+        for event in sorted(events, key=lambda e: e["Time"]):
+            stamp, label = event["Time"], event["label"]
+            if stamp < start or stamp > end or (stamp, label) in seen:
+                continue
+            seen.add((stamp, label))
+            seconds = (stamp - start).total_seconds()
+            self.events_box.addItem(f"{int(seconds//60):02d}:{int(seconds%60):02d}  {label}", stamp)
+        self.events_box.setEnabled(self.events_box.count() > 1)
+        self.events_box.blockSignals(False)
+
+    def _jump_event(self, index):
+        stamp = self.events_box.itemData(index)
+        if stamp is not None and self._event_end > self._event_start:
+            self.scrubbed.emit(float((stamp - self._event_start) / (self._event_end - self._event_start)))
+            self.events_box.blockSignals(True)
+            self.events_box.setCurrentIndex(0)
+            self.events_box.blockSignals(False)
 
     def set_progress(
         self,

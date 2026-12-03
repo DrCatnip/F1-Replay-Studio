@@ -18,6 +18,9 @@ class ReplayView(QWidget):
     """Qt-facing replay view that delegates replay state and rendering."""
 
     frame_rendered = pyqtSignal(object)
+    driver_clicked = pyqtSignal(str, bool)
+    state_changed = pyqtSignal()
+    drs_toggled = pyqtSignal(bool)
 
     def __init__(self) -> None:
         super().__init__()
@@ -25,9 +28,10 @@ class ReplayView(QWidget):
         self.controller: ReplayController | None = None
 
         self.renderer = TrackRenderer()
+        self.renderer.driver_clicked.connect(self.driver_clicked.emit)
 
         self.animation = AnimationController(
-            interval_milliseconds=33
+            interval_milliseconds=16
         )
 
         self.animation.tick.connect(
@@ -61,6 +65,7 @@ class ReplayView(QWidget):
         )
 
         self.timeline = Timeline()
+        self.renderer.zoom_changed.connect(self.timeline.set_zoom)
 
         self.timeline.scrubbed.connect(
             self.seek_progress
@@ -90,6 +95,8 @@ class ReplayView(QWidget):
         self.viewport.zoom_out_button.clicked.connect(
             self.zoom_out
         )
+        self.viewport.names_button.clicked.connect(self.toggle_names)
+        self.viewport.drs_button.clicked.connect(lambda checked: self.drs_toggled.emit(checked))
 
         self.animation.start()
 
@@ -118,7 +125,7 @@ class ReplayView(QWidget):
         )
 
         self.viewport.setStatus(
-            "Live"
+            "Playing"
         )
 
         self._render_current_frame()
@@ -129,6 +136,7 @@ class ReplayView(QWidget):
             return
 
         self.controller.play()
+        self.state_changed.emit()
 
         self.viewport.setStatus(
             "Playing"
@@ -140,10 +148,12 @@ class ReplayView(QWidget):
             return
 
         self.controller.pause()
+        self.state_changed.emit()
 
         self.viewport.setStatus(
             "Paused"
         )
+        self._render_current_frame()
 
     def set_speed(
         self,
@@ -156,13 +166,73 @@ class ReplayView(QWidget):
         self.controller.set_speed(
             speed
         )
+        self.state_changed.emit()
 
         self.viewport.setSpeed(
             speed
         )
+        self._render_current_frame()
 
     def set_debug_performance(self, enabled: bool) -> None:
         self._debug_performance = enabled
+
+    def set_context(self, engine):
+        self.renderer.race_control = engine
+
+    def set_comparison_driver(self, driver):
+        if self.controller is not None and self.controller.comparison_driver != driver:
+            self.controller.comparison_driver = driver
+            self._render_current_frame()
+
+    def seek_timestamp(self, timestamp):
+        if self.controller is not None:
+            self.state_changed.emit()
+            self.controller.seek(timestamp)
+            self._render_current_frame()
+
+    def skip_seconds(self, seconds):
+        if self.controller is not None:
+            self.seek_timestamp(self.controller.clock.current_time + pd.Timedelta(seconds=seconds))
+
+    def restart(self):
+        self.seek_progress(0)
+
+    def toggle_play(self):
+        if self.controller is not None:
+            self.pause() if self.controller.clock.playing else self.play()
+
+    def toggle_names(self):
+        self.renderer.show_labels = not self.renderer.show_labels
+        self.viewport.names_button.setChecked(self.renderer.show_labels)
+        self._render_current_frame()
+
+    def toggle_timeline(self):
+        self.timeline.setVisible(self.timeline.isHidden())
+
+    def toggle_drs(self):
+        self.viewport.drs_button.click()
+
+    def set_events(self, loaded):
+        events = loaded.race_control.events() if loaded.race_control else []
+        for index, start in enumerate(loaded.leaderboard_engine.phase_starts):
+            events.append({"Time": start, "label": f"Q{index+1} start", "kind": "phase"})
+        for driver, series in loaded.replay_controller.driver_status.items():
+            for row in series.records:
+                if row.get("Retired") == True:
+                    events.append({"Time": row["Time"], "label": f"{driver} OUT" + (" (inferred)" if row.get("source") == "inferred" else ""), "kind": "retirement"})
+                    break
+        if not loaded.laps.empty:
+            best = float("inf")
+            for _, lap in loaded.laps.sort_values("Time").iterrows():
+                for key, label in (("PitInTime", "pit entry"), ("PitOutTime", "pit exit")):
+                    value = lap.get(key)
+                    if value is not None and pd.notna(value):
+                        events.append({"Time": value, "label": f"{lap['Driver']} {label}", "kind": "pit"})
+                if pd.notna(lap.get("LapTime")) and lap["LapTime"].total_seconds() < best:
+                    best = lap["LapTime"].total_seconds()
+                    if pd.notna(lap.get("Time")):
+                        events.append({"Time": lap["Time"], "label": f"{lap['Driver']} fastest lap L{int(lap['LapNumber'])}", "kind": "fastest"})
+        self.timeline.set_events(events, loaded.replay_controller.clock.start_time, loaded.replay_controller.clock.end_time)
 
     def set_selected_driver(
         self,
@@ -175,6 +245,8 @@ class ReplayView(QWidget):
         self.controller.set_selected_driver(
             driver
         )
+        self.state_changed.emit()
+        self._render_current_frame()
 
         self.viewport.setDriver(
             driver
@@ -191,6 +263,7 @@ class ReplayView(QWidget):
         self.controller.seek_progress(
             progress
         )
+        self.state_changed.emit()
 
         self._render_current_frame()
 
@@ -213,6 +286,8 @@ class ReplayView(QWidget):
     def reset_camera(self) -> None:
 
         self.renderer.reset_camera()
+        self._follow_enabled = False
+        self.viewport.follow_button.setChecked(False)
 
         self.timeline.set_zoom(
             self.renderer.camera.zoom_level
@@ -241,6 +316,8 @@ class ReplayView(QWidget):
 
         if self.controller is None:
             return
+        if not self.controller.clock.playing:
+            return
 
         self.profiler.begin_frame()
 
@@ -248,6 +325,8 @@ class ReplayView(QWidget):
             "controller"
         ):
             self.controller.advance()
+        if not self.controller.clock.playing:
+            self.viewport.setStatus("Paused")
 
         with self.profiler.measure(
             "render"
@@ -271,16 +350,15 @@ class ReplayView(QWidget):
         with self.profiler.measure(
             "track_renderer"
         ):
-            self.renderer.render_frame(
-                frame
-            )
+            if self.isVisible() or not self.window().isVisible():
+                self.renderer.render_frame(frame)
 
         with self.profiler.measure(
             "viewport"
         ):
             self.viewport.setTime(
                 _format_timedelta(
-                    frame.timestamp
+                    frame.timestamp - frame.start_time
                 )
             )
 

@@ -6,20 +6,30 @@ import pandas as pd
 
 class TelemetryData:
 
-    def __init__(self, lap):
+    def __init__(self, source):
 
-        self.car_data = lap.get_car_data()
+        data = source.get_car_data() if hasattr(source, "get_car_data") else source
+        self.car_data = pd.DataFrame(data).copy()
+        if "SessionTime" in self.car_data:
+            self.car_data = (self.car_data.dropna(subset=["SessionTime"])
+                             .sort_values("SessionTime")
+                             .drop_duplicates("SessionTime", keep="last"))
         self.times_ms = (
             self.car_data["SessionTime"].dt.total_seconds().to_numpy(dtype=float) * 1000
             if "SessionTime" in self.car_data and not self.car_data.empty else np.array([])
         )
+        self.channels = {key: self.car_data[column].to_numpy(copy=False)
+                         for key, column in {"speed": "Speed", "gear": "nGear", "throttle": "Throttle",
+                                             "brake": "Brake", "rpm": "RPM", "drs": "DRS"}.items()
+                         if column in self.car_data}
 
     def get_sample(self, frame):
+        if self.car_data.empty:
+            return None
+        frame = max(0, min(frame, len(self.car_data) - 1))
 
-        if frame >= len(self.car_data):
-            frame = len(self.car_data) - 1
-
-        return self._sample_row(self.car_data.iloc[frame])
+        return {key: None if key not in self.channels or pd.isna(self.channels[key][frame]) else self.channels[key][frame]
+                for key in ("speed", "gear", "throttle", "brake", "rpm", "drs")}
 
     def get_sample_at_time(
         self,
@@ -29,14 +39,16 @@ class TelemetryData:
             return None
 
         if not len(self.times_ms):
-            return self.get_sample(0)
-        index = max(0, int(np.searchsorted(self.times_ms, timestamp.total_seconds() * 1000, side="right") - 1))
-        return self._sample_row(self.car_data.iloc[index])
+            return None
+        time_ms = timestamp.total_seconds() * 1000
+        index = int(np.searchsorted(self.times_ms, time_ms, side="right") - 1)
+        if index < 0 or time_ms > self.times_ms[-1] or time_ms - self.times_ms[index] > 2000:
+            return None
+        return self.get_sample(index)
 
     @staticmethod
     def _sample_row(row):
-        return {
-            "speed": row.get("Speed"), "gear": row.get("nGear"),
-            "throttle": row.get("Throttle"), "brake": row.get("Brake"),
-            "rpm": row.get("RPM"), "drs": row.get("DRS", "—"),
-        }
+        channels = {"speed": "Speed", "gear": "nGear", "throttle": "Throttle",
+                    "brake": "Brake", "rpm": "RPM", "drs": "DRS"}
+        return {key: None if pd.isna(row.get(column)) else row.get(column)
+                for key, column in channels.items()}

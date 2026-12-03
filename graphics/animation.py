@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from PyQt6.QtCore import QObject, QTimer, pyqtSignal
+from PyQt6.QtCore import QObject, QTimer, pyqtSignal, Qt
 
 
 class AnimationController(QObject):
@@ -17,6 +17,7 @@ class AnimationController(QObject):
 
         self.interval_milliseconds = interval_milliseconds
         self.timer = QTimer()
+        self.timer.setTimerType(Qt.TimerType.PreciseTimer)
         self.timer.timeout.connect(
             self.tick.emit
         )

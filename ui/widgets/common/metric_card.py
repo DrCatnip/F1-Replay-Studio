@@ -1,90 +1,27 @@
-from PyQt6.QtWidgets import (
-    QWidget,
-    QLabel,
-    QVBoxLayout
-)
-
-from PyQt6.QtCore import Qt
+from PyQt6.QtWidgets import QFrame, QLabel, QVBoxLayout, QSizePolicy
 
 
-class MetricCard(QWidget):
-
-    def __init__(
-        self,
-        title,
-        value="--",
-        unit=""
-    ):
-
+class MetricCard(QFrame):
+    def __init__(self, title, value="--", unit=""):
         super().__init__()
-
         self.setObjectName("MetricCard")
-
-        layout = QVBoxLayout()
-
-        layout.setContentsMargins(
-            10,
-            10,
-            10,
-            10
-        )
-
-        layout.setSpacing(4)
-
-        self.title = QLabel(title)
-
-        self.title.setObjectName(
-            "MetricTitle"
-        )
-
-        self.value = QLabel(value)
-
-        self.value.setObjectName(
-            "MetricValue"
-        )
-
+        self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Minimum)
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(12, 9, 12, 9)
+        layout.setSpacing(2)
+        self.title = QLabel(title.upper())
+        self.title.setObjectName("MetricTitle")
+        self.value = QLabel(str(value))
+        self.value.setObjectName("MetricValue")
         self.unit = QLabel(unit)
+        self.unit.setObjectName("MetricUnit")
+        layout.addWidget(self.title)
+        layout.addWidget(self.value)
+        if unit:
+            layout.addWidget(self.unit)
 
-        self.unit.setObjectName(
-            "MetricUnit"
-        )
+    def setValue(self, value):
+        self.value.setText(str(value))
 
-        self.value.setAlignment(
-            Qt.AlignmentFlag.AlignCenter
-        )
-
-        self.unit.setAlignment(
-            Qt.AlignmentFlag.AlignCenter
-        )
-
-        layout.addWidget(
-            self.title
-        )
-
-        layout.addWidget(
-            self.value
-        )
-
-        layout.addWidget(
-            self.unit
-        )
-
-        self.setLayout(layout)
-
-    def setValue(
-        self,
-        value
-    ):
-
-        self.value.setText(
-            str(value)
-        )
-
-    def setUnit(
-        self,
-        unit
-    ):
-
-        self.unit.setText(
-            unit
-        )
+    def setUnit(self, unit):
+        self.unit.setText(unit)

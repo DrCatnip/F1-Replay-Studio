@@ -57,10 +57,13 @@ class ReplayController:
         start_time: pd.Timedelta,
         end_time: pd.Timedelta,
         selected_driver: str = "",
-        tick_milliseconds: int = 33
+        tick_milliseconds: int = 33,
+        driver_status=None,
     ) -> None:
 
         self.driver_data = dict(driver_data)
+        self.driver_status = driver_status or {}
+        self.comparison_driver = ""
         self.selected_driver = selected_driver
         self.interpolation = InterpolationEngine()
         self.clock = PlaybackClock(
@@ -114,6 +117,9 @@ class ReplayController:
         states: list[DriverState] = []
 
         for driver, data in self.driver_data.items():
+            status = self.driver_status.get(driver)
+            if status is not None and status.at(self.clock.current_time).get("Retired") == True:
+                continue
             position = self.interpolation.position_at(
                 data,
                 self.clock.current_time
@@ -129,7 +135,7 @@ class ReplayController:
                     driver=driver,
                     x=x,
                     y=y,
-                    selected=driver == self.selected_driver
+                    selected=driver in {self.selected_driver, self.comparison_driver}
                 )
             )
 

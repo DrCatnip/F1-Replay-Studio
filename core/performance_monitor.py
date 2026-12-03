@@ -34,10 +34,12 @@ class PerformanceMonitor:
         self.sections = {}
 
         self._frame_start = None
+        self.frame_starts = deque(maxlen=history)
 
     def begin_frame(self):
 
         self._frame_start = perf_counter()
+        self.frame_starts.append(self._frame_start)
 
     def end_frame(self):
 
@@ -75,12 +77,10 @@ class PerformanceMonitor:
     @property
     def fps(self):
 
-        avg = self.average_frame_time
-
-        if avg == 0:
+        if len(self.frame_starts) < 2:
             return 0
-
-        return round(1000 / avg)
+        elapsed = self.frame_starts[-1] - self.frame_starts[0]
+        return round((len(self.frame_starts) - 1) / elapsed) if elapsed > 0 else 0
 
     def average(self, name):
 
